@@ -81,13 +81,33 @@ public sealed class AccountSecurityAndUsersTests : IDisposable
     [Fact]
     public async Task UnconfirmedEmailCannotSignInAndConfirmationTokenIsSingleUse()
     {
-        const string email = "unconfirmed@example.com";
+        const string email = "unconfirmed+mobile@example.com";
         Assert.Equal(HttpStatusCode.Created,
             (await _client.PostAsJsonAsync("/api/v1/auth/register", RegisterBody(email))).StatusCode);
         var blocked = await _client.PostAsJsonAsync("/api/v1/auth/login", LoginBody(email));
         Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
 
-        var request = await GetEmailTokenAsync(email, "Confirm your SkyMate email");
+        var confirmationLink = await GetEmailLinkAsync(email, "Confirm your SkyMate email");
+        var confirmationUri = new Uri(confirmationLink);
+        Assert.Equal(Uri.UriSchemeHttps, confirmationUri.Scheme);
+        Assert.Equal("client.example.test", confirmationUri.Host);
+        Assert.Equal("/confirm-email", confirmationUri.AbsolutePath);
+        Assert.Equal(string.Empty, confirmationUri.Query);
+        Assert.Equal(confirmationUri.AbsolutePath, confirmationUri.PathAndQuery);
+        Assert.StartsWith("#email=", confirmationUri.Fragment, StringComparison.Ordinal);
+        Assert.Contains("%2B", confirmationUri.Fragment, StringComparison.OrdinalIgnoreCase);
+        var confirmationParameters = QueryHelpers.ParseQuery(confirmationUri.Fragment[1..]);
+        Assert.Equal(email, confirmationParameters["email"].ToString());
+        var confirmationPage = await _client.GetAsync(confirmationUri.PathAndQuery);
+        Assert.Equal(HttpStatusCode.OK, confirmationPage.StatusCode);
+        Assert.Contains("no-store", confirmationPage.Headers.CacheControl!.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("no-referrer", confirmationPage.Headers.GetValues("Referrer-Policy").Single());
+        var confirmationHtml = await confirmationPage.Content.ReadAsStringAsync();
+        Assert.Contains("/api/v1/auth/confirm-email", confirmationHtml, StringComparison.Ordinal);
+        Assert.Contains("window.location.hash", confirmationHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("window.location.search", confirmationHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain(confirmationParameters["token"].ToString(), confirmationHtml, StringComparison.Ordinal);
+        var request = confirmationParameters["token"].ToString();
         var confirmed = await _client.PostAsJsonAsync("/api/v1/auth/confirm-email", new { email, token = request });
         Assert.Equal(HttpStatusCode.NoContent, confirmed.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,
@@ -108,7 +128,13 @@ public sealed class AccountSecurityAndUsersTests : IDisposable
         var body = WebUtility.HtmlDecode(message.HtmlBody);
         var link = Regex.Match(body, "href=\"([^\"]+)\"");
         Assert.True(link.Success);
-        var token = QueryHelpers.ParseQuery(new Uri(link.Groups[1].Value).Query)["token"].ToString();
+        var confirmationUri = new Uri(link.Groups[1].Value);
+        Assert.Equal(string.Empty, confirmationUri.Query);
+        var token = QueryHelpers.ParseQuery(confirmationUri.Fragment[1..])["token"].ToString();
+        var confirmationPage = await client.GetAsync(confirmationUri.PathAndQuery);
+        Assert.Equal(HttpStatusCode.OK, confirmationPage.StatusCode);
+        Assert.DoesNotContain(token, await confirmationPage.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Contains("invalid, expired, or already used", await confirmationPage.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         await Task.Delay(25);
 
         Assert.Equal(HttpStatusCode.BadRequest,
@@ -421,7 +447,25 @@ public sealed class AccountSecurityAndUsersTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, unknown.StatusCode);
         Assert.Equal(await known.Content.ReadAsStringAsync(), await unknown.Content.ReadAsStringAsync());
 
-        var resetToken = await GetEmailTokenAsync(email, "Reset your SkyMate password");
+        var resetLink = await GetEmailLinkAsync(email, "Reset your SkyMate password");
+        var resetUri = new Uri(resetLink);
+        Assert.Equal(Uri.UriSchemeHttps, resetUri.Scheme);
+        Assert.Equal("client.example.test", resetUri.Host);
+        Assert.Equal("/reset-password", resetUri.AbsolutePath);
+        Assert.Equal(string.Empty, resetUri.Query);
+        Assert.Equal(resetUri.AbsolutePath, resetUri.PathAndQuery);
+        Assert.StartsWith("#email=", resetUri.Fragment, StringComparison.Ordinal);
+        var resetParameters = QueryHelpers.ParseQuery(resetUri.Fragment[1..]);
+        Assert.Equal(email, resetParameters["email"].ToString());
+        var resetPage = await _client.GetAsync(resetUri.PathAndQuery);
+        Assert.Equal(HttpStatusCode.OK, resetPage.StatusCode);
+        var resetHtml = await resetPage.Content.ReadAsStringAsync();
+        Assert.Contains("/api/v1/auth/reset-password", resetHtml, StringComparison.Ordinal);
+        Assert.Contains("confirmPassword", resetHtml, StringComparison.Ordinal);
+        Assert.Contains("window.location.hash", resetHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("window.location.search", resetHtml, StringComparison.Ordinal);
+        var resetToken = resetParameters["token"].ToString();
+        Assert.DoesNotContain(resetToken, resetHtml, StringComparison.Ordinal);
         var reset = await _client.PostAsJsonAsync("/api/v1/auth/reset-password", new
         {
             email,
@@ -734,11 +778,44 @@ public sealed class AccountSecurityAndUsersTests : IDisposable
 
     private async Task<string> GetEmailTokenAsync(string email, string subject)
     {
+        var link = await GetEmailLinkAsync(email, subject);
+        return QueryHelpers.ParseQuery(new Uri(link).Fragment[1..])["token"].ToString();
+    }
+
+    private Task<string> GetEmailLinkAsync(string email, string subject)
+    {
         var message = _factory.Services.GetRequiredService<CapturingEmailSender>().Latest(email, subject);
         var body = WebUtility.HtmlDecode(message.HtmlBody);
         var match = Regex.Match(body, "href=\"([^\"]+)\"");
         Assert.True(match.Success);
-        return QueryHelpers.ParseQuery(new Uri(match.Groups[1].Value).Query)["token"].ToString();
+        return Task.FromResult(match.Groups[1].Value);
+    }
+
+    [Fact]
+    public async Task EmailActionPagesRejectMissingOrMalformedFragmentParametersWithoutEchoingTokens()
+    {
+        const string tokenMarker = "must-not-appear-in-page";
+        var confirmation = await _client.GetAsync("/confirm-email");
+        var confirmationHtml = await confirmation.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, confirmation.StatusCode);
+        Assert.Contains("incomplete or malformed", confirmationHtml, StringComparison.Ordinal);
+        Assert.Contains("emails.length === 1 && tokens.length === 1", confirmationHtml, StringComparison.Ordinal);
+        Assert.Contains("window.history.replaceState(null, \"\", window.location.pathname)", confirmationHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain(tokenMarker, confirmationHtml, StringComparison.Ordinal);
+
+        var missingParameters = QueryHelpers.ParseQuery(string.Empty);
+        Assert.False(missingParameters.ContainsKey("email"));
+        Assert.False(missingParameters.ContainsKey("token"));
+        const string malformedFragment = "email=bad%ZZ&token=" + tokenMarker + "&token=duplicate";
+        var malformedParameters = QueryHelpers.ParseQuery(malformedFragment);
+        Assert.Equal(2, malformedParameters["token"].Count);
+        var reset = await _client.GetAsync("/reset-password");
+        var resetHtml = await reset.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
+        Assert.Contains("incomplete or malformed", resetHtml, StringComparison.Ordinal);
+        Assert.Contains("emails.length === 1 && tokens.length === 1", resetHtml, StringComparison.Ordinal);
+        Assert.Contains("URLSearchParams(rawFragment", resetHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain(tokenMarker, resetHtml, StringComparison.Ordinal);
     }
 
     private async Task<LoginResponse> LoginAsync(string email, string password = "SkyMatePass1")

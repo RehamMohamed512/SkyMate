@@ -253,7 +253,8 @@ public sealed class AuthController(
         {
             var token = await userManager.GeneratePasswordResetTokenAsync(user);
             var encoded = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(token));
-            var link = BuildEmailLink(_emailOptions.ResetPasswordPath, ("email", user.Email!), ("token", encoded));
+            var link = BuildEmailLink(_emailOptions.ResetPasswordPath, useFragment: true,
+                ("email", user.Email!), ("token", encoded));
             if (link is not null)
                 await emailSender.SendAsync(user.Email!, "Reset your SkyMate password",
                     LinkBody("Reset your password", "Use the button below to choose a new password for your SkyMate account.", "Reset password", link),
@@ -423,7 +424,7 @@ public sealed class AuthController(
             return Problem(title: "Email is already registered.", statusCode: StatusCodes.Status409Conflict);
         var token = await userManager.GenerateChangeEmailTokenAsync(user, newEmail);
         var encoded = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(token));
-        var link = BuildEmailLink(_emailOptions.ChangeEmailPath,
+        var link = BuildEmailLink(_emailOptions.ChangeEmailPath, useFragment: false,
             ("userId", user.Id.ToString(CultureInfo.InvariantCulture)), ("newEmail", newEmail), ("token", encoded));
         if (link is not null)
             await emailSender.SendAsync(newEmail, "Confirm your SkyMate email change",
@@ -463,14 +464,15 @@ public sealed class AuthController(
         if (string.IsNullOrWhiteSpace(user.Email)) return false;
         var token = await userManager.GenerateEmailConfirmationTokenAsync(user);
         var encoded = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(token));
-        var link = BuildEmailLink(_emailOptions.ConfirmEmailPath, ("email", user.Email), ("token", encoded));
+        var link = BuildEmailLink(_emailOptions.ConfirmEmailPath, useFragment: true,
+            ("email", user.Email), ("token", encoded));
         if (link is null) return false;
         return await emailSender.SendAsync(user.Email, "Confirm your SkyMate email",
             LinkBody("Confirm your email address", "Confirm your email to finish setting up your SkyMate account.", "Confirm email", link),
             LinkPlainBody("Confirm your email address", link), cancellationToken);
     }
 
-    private string? BuildEmailLink(string path, params (string Key, string Value)[] values)
+    private string? BuildEmailLink(string path, bool useFragment, params (string Key, string Value)[] values)
     {
         var isDevelopment = HttpContext.RequestServices.GetRequiredService<IWebHostEnvironment>().IsDevelopment();
         if (!Uri.TryCreate(_emailOptions.PublicBaseUrl, UriKind.Absolute, out var baseUri) ||
@@ -482,9 +484,9 @@ public sealed class AuthController(
             return null;
         }
         var target = new Uri(baseUri, path.TrimStart('/'));
-        var query = string.Join("&", values.Select(value =>
+        var parameters = string.Join("&", values.Select(value =>
             $"{Uri.EscapeDataString(value.Key)}={Uri.EscapeDataString(value.Value)}"));
-        return $"{target}?{query}";
+        return $"{target}{(useFragment ? "#" : "?")}{parameters}";
     }
 
     private static string LinkBody(string heading, string description, string buttonText, string link) =>

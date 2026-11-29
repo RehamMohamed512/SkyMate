@@ -75,7 +75,7 @@ Preference ownership is always taken from the JWT. The database stores strings f
 
 For local end-to-end testing, run smtp4dev on `localhost:1025` (the checked-in Development settings) and inspect messages in its local UI. The test project injects a capturing email provider and uses ephemeral Identity protection keys. For Production, the integration guide documents Amazon SES SMTP and the exact environment variables; Production startup rejects missing relay credentials/TLS or an unsafe client URL.
 
-Email action links use `PublicBaseUrl` with these frontend paths: `ConfirmEmailPath`, `ResetPasswordPath`, and `ChangeEmailPath`. Identity data-protection tokens use the framework defaults (one day). Production replicas must share a protected ASP.NET Core Data Protection key ring so links issued by one replica can be consumed by another.
+Email confirmation and password-reset links use `Email:PublicBaseUrl` with the configured `ConfirmEmailPath` and `ResetPasswordPath`. They place `email` and the base64url Identity `token` in the URL fragment (for example, `/confirm-email#email=...&token=...`). Browsers do not send URL fragments in HTTP requests. The API serves pages at `GET /confirm-email` and `GET /reset-password`; these routes use ASP.NET endpoint routing and do not require static files or an SPA fallback. Each page removes the fragment from browser history immediately, safely decodes it with `URLSearchParams`, then sends values only in the existing HTTPS POST body: `POST /api/v1/auth/confirm-email` or `POST /api/v1/auth/reset-password` (`email`, `token`, `newPassword`, `confirmPassword`). The pages do not render or log token values. Already-issued query-string confirmation/reset links are no longer accepted by these pages; request a new confirmation email or password-reset email to receive a fragment link. Identity data-protection tokens use the framework defaults (one day). Production replicas must share a protected ASP.NET Core Data Protection key ring so links issued by one replica can be consumed by another.
 
 ## Configuration and secrets
 
@@ -93,8 +93,9 @@ Non-secret defaults and empty provider placeholders are in `SkyMate.API/appsetti
 | `Email:Host`, `Email:Port`, `Email:SecurityMode` | SMTP host, port, and `None`, `StartTls`, or `SslOnConnect` | User Secrets / environment |
 | `Email:Username`, `Email:Password` | SMTP provider credentials; required in Production | User Secrets / secret store |
 | `Email:FromAddress`, `Email:FromName` | Sender identity | User Secrets / environment |
-| `Email:PublicBaseUrl` | HTTPS frontend origin for action links | appsettings / environment |
-| `Email:ConfirmEmailPath`, `Email:ResetPasswordPath`, `Email:ChangeEmailPath` | Frontend routes for links | appsettings / environment |
+| `Email:PublicBaseUrl` | HTTPS public API origin for action links | appsettings / environment |
+| `Email:ConfirmEmailPath`, `Email:ResetPasswordPath` | API-hosted browser pages for the email actions | appsettings / environment |
+| `Email:ChangeEmailPath` | Existing email-change callback path | appsettings / environment |
 | `RateLimiting:Auth:*Permits`, `*WindowMinutes` | Per-process sensitive-route limits | appsettings / environment |
 
 Example local secrets (use the API project so its existing `UserSecretsId` is used):

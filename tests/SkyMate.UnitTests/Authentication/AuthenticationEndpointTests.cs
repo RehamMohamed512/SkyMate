@@ -245,11 +245,11 @@ public sealed class AuthenticationEndpointTests : IDisposable
         var body = WebUtility.HtmlDecode(captured.HtmlBody);
         var match = Regex.Match(body, "href=\"([^\"]+)\"");
         Assert.True(match.Success, "The confirmation email must contain its callback link.");
-        var query = QueryHelpers.ParseQuery(new Uri(match.Groups[1].Value).Query);
+        var fragment = QueryHelpers.ParseQuery(new Uri(match.Groups[1].Value).Fragment[1..]);
         var response = await _client.PostAsJsonAsync("/api/v1/auth/confirm-email", new
         {
             email,
-            token = query["token"].ToString()
+            token = fragment["token"].ToString()
         });
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
     }

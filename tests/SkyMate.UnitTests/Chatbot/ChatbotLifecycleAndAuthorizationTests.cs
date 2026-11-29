@@ -831,7 +831,7 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
         var body = WebUtility.HtmlDecode(message.HtmlBody);
         var link = Regex.Match(body, "href=\"([^\"]+)\"");
         Assert.True(link.Success);
-        var token = QueryHelpers.ParseQuery(new Uri(link.Groups[1].Value).Query)["token"].ToString();
+        var token = QueryHelpers.ParseQuery(new Uri(link.Groups[1].Value).Fragment[1..])["token"].ToString();
         Assert.Equal(HttpStatusCode.NoContent,
             (await _client.PostAsJsonAsync("/api/v1/auth/confirm-email", new { email, token })).StatusCode);
         _registeredUserIds[email] = id;

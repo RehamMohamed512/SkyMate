@@ -49,7 +49,7 @@ An unconfirmed local account receives `403 Forbidden`; the app should offer rese
 
 ## Email confirmation and password recovery
 
-Confirmation links open the configured client route, for example `https://links.skymate.example/confirm-email?email=...&token=...`. Configure that HTTPS domain as an Android App Link and iOS Universal Link. The installed Flutter app reads `email` and `token` from the route and calls:
+Confirmation links open the configured HTTPS route, for example `https://links.skymate.example/confirm-email#email=...&token=...`. The API includes a browser confirmation page at this route as a fallback when no installed app handles the link. Configure that HTTPS domain as an Android App Link and iOS Universal Link if the installed Flutter app should handle it. The app reads `email` and `token` from the route fragment and calls:
 
 ```http
 POST /api/v1/auth/confirm-email
@@ -78,7 +78,7 @@ Start password recovery with `POST /api/v1/auth/forgot-password`:
 { "email": "sam@example.com" }
 ```
 
-The response is also generic (`200 OK`). If a reset is available, the HTTPS client link opens `/reset-password?email=...&token=...`. The app displays new-password and confirmation fields, then posts:
+The response is also generic (`200 OK`). If a reset is available, the HTTPS link opens `/reset-password#email=...&token=...`. The API serves a mobile-friendly browser form at that route as a fallback. The app may handle the link instead, read the values from the route fragment, display new-password and confirmation fields, then post:
 
 ```http
 POST /api/v1/auth/reset-password
@@ -289,7 +289,7 @@ dotnet user-secrets set "ConnectionStrings:DefaultConnection" "<disposable local
 dotnet run --project .\SkyMate.API\SkyMate.API.csproj --launch-profile https
 ```
 
-Open Swagger at `https://localhost:7280/swagger`, register a disposable local account, and confirm `confirmationEmailSent` is `true`. Inspect the message in smtp4dev. Until a Flutter client route is running on port 3000, copy the email and one-time token from the local message and call the documented `POST /api/v1/auth/confirm-email` endpoint manually. Sign in after confirmation. Repeat with forgot-password and reset-password to exercise the recovery path. Do not run this flow against Production data.
+Open Swagger at `https://localhost:7280/swagger`, register a disposable local account, and confirm `confirmationEmailSent` is `true`. Inspect the message in smtp4dev, then open its confirmation link in a browser to use the API-hosted page, or open it in the Flutter app to exercise the deep-link flow. Sign in after confirmation. Repeat with forgot-password and reset-password to exercise the recovery path. Do not run this flow against Production data.
 
 The automated account-deletion tests use an isolated SQLite database. They cover password, Google-only, hybrid, missing/stale/invalid/wrong-account re-authentication, data cleanup, and refresh/access token invalidation. A real Google sign-in smoke test requires the registered Android/iOS/Web client IDs and a native Flutter app; the backend suite uses fixture tokens and does not contact Google. A Production email test requires the SES account setup and credentials listed above; neither SES delivery nor Production startup has been exercised here.
 

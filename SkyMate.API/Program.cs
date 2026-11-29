@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using SkyMate.API.Swagger;
@@ -220,6 +221,7 @@ public partial class Program
         }
 
         app.MapControllers();
+        app.MapEmailActionPages(app.Services.GetRequiredService<IOptions<EmailSenderOptions>>().Value);
         // Seed required roles before accepting requests and starting hosted services.
         await IdentityRoleSeeder.SeedAsync(app.Services);
 
