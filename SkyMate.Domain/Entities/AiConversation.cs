@@ -1,12 +1,12 @@
 namespace SkyMate.Domain.Entities;
 
-/// <summary>Represents a chatbot conversation owned by a user and associated with a trip.</summary>
+/// <summary>Represents a user-owned chatbot conversation, optionally associated with a trip.</summary>
 public sealed class AiConversation
 {
     public int Id { get; set; }
     /// <summary>The conversation owner. The API takes this value from the authenticated JWT.</summary>
     public int UserId { get; set; }
-    /// <summary>The associated trip. Null is retained for conversations created before trip linking.</summary>
+    /// <summary>The associated trip, or null for a general conversation.</summary>
     public int? TripId { get; set; }
     public string? Title { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -15,6 +15,6 @@ public sealed class AiConversation
     /// <summary>Messages in this conversation. Deleting the conversation also deletes them.</summary>
     public ICollection<AiConversationMessage> Messages { get; set; } = new List<AiConversationMessage>();
 
-    /// <summary>The associated trip, when this conversation was created after trip linking.</summary>
+    /// <summary>The associated trip, when this is a trip-linked conversation.</summary>
     public Trip? Trip { get; set; }
 }

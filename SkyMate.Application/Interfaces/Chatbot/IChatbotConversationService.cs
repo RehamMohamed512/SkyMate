@@ -5,15 +5,17 @@ namespace SkyMate.Application.Interfaces.Chatbot;
 /// <summary>Defines conversation operations scoped to the authenticated owner.</summary>
 public interface IChatbotConversationService
 {
-    /// <summary>Lists the owner's conversations without loading their messages.</summary>
-    Task<IReadOnlyList<ConversationSummary>> ListForUserAsync(
+    /// <summary>Lists the owner's conversations, optionally filtered by trip or general type.</summary>
+    Task<IReadOnlyList<ConversationSummary>?> ListForUserAsync(
         int userId,
+        int? tripId = null,
+        bool generalOnly = false,
         CancellationToken cancellationToken = default);
 
     /// <summary>Creates and persists a conversation for the owner.</summary>
     Task<ConversationSummary?> CreateForUserAsync(
         int userId,
-        int tripId,
+        int? tripId,
         string? title,
         CancellationToken cancellationToken = default);
 

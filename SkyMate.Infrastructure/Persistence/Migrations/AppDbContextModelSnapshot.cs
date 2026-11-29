@@ -359,6 +359,48 @@ namespace SkyMate.Infrastructure.Persistence.Migrations
                     b.ToTable("KnowledgeBaseEntries", (string)null);
                 });
 
+            modelBuilder.Entity("SkyMate.Domain.Entities.RefreshToken", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("FamilyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ReplacedByTokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime?>("RevokedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "FamilyId");
+
+                    b.ToTable("RefreshTokens", (string)null);
+                });
+
             modelBuilder.Entity("SkyMate.Domain.Entities.Trip", b =>
                 {
                     b.Property<int>("Id")
@@ -509,7 +551,12 @@ namespace SkyMate.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("UserId", "Type", "Interest")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("[Pace] IS NULL");
+
+                    b.HasIndex("UserId", "Type", "Interest", "Pace")
+                        .IsUnique()
+                        .HasFilter("[Pace] IS NOT NULL");
 
                     b.ToTable("UserPreferences", (string)null);
                 });
@@ -537,7 +584,9 @@ namespace SkyMate.Infrastructure.Persistence.Migrations
                         .HasColumnType("nvarchar(256)");
 
                     b.Property<bool>("EmailConfirmed")
-                        .HasColumnType("bit");
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
 
                     b.Property<string>("FirstName")
                         .IsRequired()
@@ -688,6 +737,15 @@ namespace SkyMate.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Conversation");
+                });
+
+            modelBuilder.Entity("SkyMate.Domain.Entities.RefreshToken", b =>
+                {
+                    b.HasOne("SkyMate.Infrastructure.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("SkyMate.Domain.Entities.Trip", b =>

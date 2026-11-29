@@ -22,7 +22,8 @@ public sealed class JwtTokenService(
     /// <param name="email">The user's email address.</param>
     /// <param name="roles">The user's assigned roles.</param>
     /// <returns>The signed token and its expiration details.</returns>
-    public AccessTokenResult CreateAccessToken(int userId, string email, IReadOnlyCollection<string> roles)
+    public AccessTokenResult CreateAccessToken(int userId, string email, IReadOnlyCollection<string> roles,
+        DateTimeOffset? authenticatedAtUtc = null)
     {
         var now = timeProvider.GetUtcNow();
         var expiresAtUtc = now.AddMinutes(_options.ExpiryMinutes);
@@ -33,6 +34,7 @@ public sealed class JwtTokenService(
             new(JwtRegisteredClaimNames.Email, email),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
         };
+        claims.Add(new Claim("auth_time", (authenticatedAtUtc ?? now).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture)));
 
         claims.AddRange(roles.Select(role => new Claim("role", role)));
 

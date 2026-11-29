@@ -9,6 +9,7 @@ public sealed class JwtOptions
     public string Audience { get; set; } = string.Empty;
     public string SigningKey { get; set; } = string.Empty;
     public int ExpiryMinutes { get; set; }
+    public int RefreshTokenDays { get; set; } = 30;
 
     /// <summary>Checks that required values exist and meet the token security requirements.</summary>
     public bool IsValid =>
@@ -16,7 +17,8 @@ public sealed class JwtOptions
         !string.IsNullOrWhiteSpace(Audience) &&
         !string.IsNullOrWhiteSpace(SigningKey) &&
         System.Text.Encoding.UTF8.GetByteCount(SigningKey) >= 32 &&
-        ExpiryMinutes > 0;
+        ExpiryMinutes > 0 &&
+        RefreshTokenDays is > 0 and <= 90;
 
     /// <summary>Validates the JWT settings without including the signing key in errors.</summary>
     /// <exception cref="InvalidOperationException">The settings are missing or invalid.</exception>
@@ -31,6 +33,7 @@ public sealed class JwtOptions
             errors.Add("Jwt:SigningKey is required and must contain at least 32 UTF-8 bytes.");
         }
         if (ExpiryMinutes <= 0) errors.Add("Jwt:ExpiryMinutes must be greater than zero.");
+        if (RefreshTokenDays is <= 0 or > 90) errors.Add("Jwt:RefreshTokenDays must be between 1 and 90.");
 
         if (errors.Count > 0)
         {

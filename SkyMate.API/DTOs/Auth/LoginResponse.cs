@@ -6,4 +6,6 @@ public sealed record LoginResponse(
     string TokenType,
     DateTimeOffset ExpiresAtUtc,
     int ExpiresInSeconds,
+    string RefreshToken,
+    DateTimeOffset RefreshTokenExpiresAtUtc,
     AuthUserResponse User);

@@ -6,6 +6,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.Sqlite;
 using System.Security.Cryptography;
 using System.IdentityModel.Tokens.Jwt;
@@ -17,6 +19,7 @@ using SkyMate.Application.Interfaces.Chatbot;
 using SkyMate.UnitTests.Chatbot;
 using SkyMate.UnitTests.Persistence;
 using Microsoft.IdentityModel.Tokens;
+using SkyMate.Application.Interfaces.Authentication;
 
 namespace SkyMate.UnitTests.Authentication;
 
@@ -25,10 +28,15 @@ internal sealed class AuthApiFactory : WebApplicationFactory<Program>
 {
     private static readonly string TestSigningKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
     private readonly SqliteConnection _connection = SqliteTestContext.CreateOpenConnection();
+    private readonly TimeSpan? _identityTokenLifespan;
+    private readonly string _emailPublicBaseUrl;
 
     /// <summary>Configures the test database and token settings.</summary>
-    public AuthApiFactory()
+    public AuthApiFactory(TimeSpan? identityTokenLifespan = null,
+        string emailPublicBaseUrl = "https://client.example.test")
     {
+        _identityTokenLifespan = identityTokenLifespan;
+        _emailPublicBaseUrl = emailPublicBaseUrl;
         Environment.SetEnvironmentVariable("ConnectionStrings__DefaultConnection", "Data Source=auth-test.db");
         Environment.SetEnvironmentVariable("Jwt__Issuer", "SkyMate.Tests");
         Environment.SetEnvironmentVariable("Jwt__Audience", "SkyMate.TestClients");
@@ -73,11 +81,16 @@ internal sealed class AuthApiFactory : WebApplicationFactory<Program>
                 ["Jwt:Audience"] = "SkyMate.TestClients",
                 ["Jwt:SigningKey"] = TestSigningKey,
                 ["Jwt:ExpiryMinutes"] = "60",
+                ["Jwt:RefreshTokenDays"] = "30",
+                ["Email:PublicBaseUrl"] = _emailPublicBaseUrl,
                 ["Cors:AllowedOrigins:0"] = "https://client.example.test",
                 ["AssistantAi:MaxHistoryMessages"] = "2"
             }));
         builder.ConfigureTestServices(services =>
         {
+            if (_identityTokenLifespan is { } tokenLifespan)
+                services.Configure<DataProtectionTokenProviderOptions>(options => options.TokenLifespan = tokenLifespan);
+            services.AddDataProtection().UseEphemeralDataProtectionProvider();
             services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
             services.RemoveAll<DbContextOptions<AppDbContext>>();
             services.RemoveAll<DbContextOptions>();
@@ -87,6 +100,12 @@ internal sealed class AuthApiFactory : WebApplicationFactory<Program>
             services.AddSingleton<TestAssistantLlmClient>();
             services.AddSingleton<IAssistantLlmClient>(serviceProvider =>
                 serviceProvider.GetRequiredService<TestAssistantLlmClient>());
+            services.RemoveAll<IEmailSender>();
+            services.AddSingleton<CapturingEmailSender>();
+            services.AddSingleton<IEmailSender>(serviceProvider =>
+                serviceProvider.GetRequiredService<CapturingEmailSender>());
+            services.RemoveAll<IGoogleIdTokenValidator>();
+            services.AddSingleton<IGoogleIdTokenValidator, TestGoogleIdTokenValidator>();
             services.AddControllers().AddApplicationPart(typeof(AuthTestController).Assembly);
         });
     }

@@ -23,8 +23,8 @@ public sealed class AssistantPromptBuilder : IAssistantPromptBuilder
         8. If the active knowledge base does not cover a SkyMate feature, say you do not have that information. Do not claim unsupported features or invent behavior.
         9. Do not request, infer, reveal, or include personal account information such as account name, email address, phone number, credentials, or private profile data. Do not claim that user-written personal details are filtered before messages are sent to the AI provider.
         10. This assistant is text-only. Do not present Airport Guidance, maps or map navigation, voice, image, or translation as Travel Assistant features.
-        11. Conversations belong to users independently of trips. A request may supply an authorized trip as context for that message only; no trip relationship is saved on the conversation or its messages. Any older knowledge-base wording that says a conversation is linked to a trip means message-scoped context only.
-        12. Trip context is valid only for the current message. A trip mentioned in earlier conversation history is not current trip context.
+        11. A conversation may be general or linked to an authorized trip. For a trip-linked conversation, the backend supplies its saved trip as context on every message. Never let the caller switch that trip.
+        12. Use the supplied trip only as the current trip context. Do not infer trip details from earlier conversation history when no current trip context is supplied.
         """;
 
     private static readonly JsonSerializerOptions ContextJsonOptions = new()
