@@ -16,7 +16,8 @@ public sealed class ChatbotConversationsController(IChatbotConversationService c
 {
     private const int MaxMessageLength = 1000;
     private const string AssistantMessageRateLimitPolicy = "assistant-message";
-    /// <summary>Lists the authenticated user's conversations, newest activity first.</summary>
+
+    /// <summary>Lists the authenticated user's active conversations, newest activity first.</summary>
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<ConversationResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -59,6 +60,7 @@ public sealed class ChatbotConversationsController(IChatbotConversationService c
         {
             return NotFound();
         }
+
         return CreatedAtAction(nameof(Get), new { id = conversation.Id }, ToResponse(conversation));
     }
 
@@ -149,7 +151,34 @@ public sealed class ChatbotConversationsController(IChatbotConversationService c
             new ConversationTurnResponse(ToResponse(turn.UserMessage), ToResponse(turn.AssistantMessage)));
     }
 
-    /// <summary>Permanently deletes an owned conversation and all its messages.</summary>
+    /// <summary>Records helpfulness feedback on an assistant reply in an owned conversation.</summary>
+    [HttpPost("{id:int}/messages/{messageId:int}/feedback")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> SetFeedback(
+        int id,
+        int messageId,
+        MessageFeedbackRequest request,
+        CancellationToken cancellationToken)
+    {
+        var userId = User.GetAuthenticatedUserId();
+        if (userId is null)
+        {
+            return Unauthorized();
+        }
+
+        var updated = await conversationService.SetMessageFeedbackAsync(
+            id,
+            messageId,
+            userId.Value,
+            request.IsHelpful,
+            cancellationToken);
+        return updated ? NoContent() : NotFound();
+    }
+
+    /// <summary>Soft-deletes an owned conversation so it is hidden from the user while retained for analysis.</summary>
     [HttpDelete("{id:int}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -178,5 +207,6 @@ public sealed class ChatbotConversationsController(IChatbotConversationService c
         message.Id,
         message.Role,
         message.Content,
-        message.CreatedAt);
+        message.CreatedAt,
+        message.IsHelpful);
 }

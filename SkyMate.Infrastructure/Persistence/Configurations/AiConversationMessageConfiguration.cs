@@ -17,6 +17,7 @@ public sealed class AiConversationMessageConfiguration : IEntityTypeConfiguratio
         builder.HasKey(message => message.Id);
         builder.Property(message => message.Role).HasConversion<string>().HasMaxLength(20).IsRequired();
         builder.Property(message => message.Content).IsRequired();
+        builder.Property(message => message.IsHelpful);
         // Leave the provider's string mapping intact: SQL Server maps an unbounded string
         // to nvarchar(max), while SQLite needs its native TEXT affinity for the test model.
         builder.Property(message => message.ProviderContextJson);

@@ -7,4 +7,5 @@ public sealed record ConversationMessageSummary(
     int Id,
     ConversationRole Role,
     string Content,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    bool? IsHelpful = null);

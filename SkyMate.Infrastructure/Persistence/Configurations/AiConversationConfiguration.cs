@@ -13,9 +13,12 @@ public sealed class AiConversationConfiguration : IEntityTypeConfiguration<AiCon
         builder.ToTable("AiConversations");
         builder.HasKey(conversation => conversation.Id);
         builder.Property(conversation => conversation.Title).HasMaxLength(200);
+        builder.Property(conversation => conversation.IsDeleted).HasDefaultValue(false);
+        builder.Property(conversation => conversation.DeletedAt).HasColumnType("datetime2");
         builder.Property(conversation => conversation.CreatedAt).HasColumnType("datetime2");
         builder.Property(conversation => conversation.UpdatedAt).HasColumnType("datetime2");
         builder.HasIndex(conversation => new { conversation.UserId, conversation.UpdatedAt });
+        builder.HasIndex(conversation => new { conversation.UserId, conversation.IsDeleted, conversation.UpdatedAt });
         builder.HasIndex(conversation => new { conversation.TripId, conversation.UserId, conversation.CreatedAt });
         // Keep existing conversations whose former TripId was removed. New conversations are
         // created with a trip, and the composite FK prevents cross-user trip associations.
