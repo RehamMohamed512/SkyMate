@@ -25,7 +25,7 @@ public interface IChatbotConversationService
         int userId,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Permanently deletes an owned conversation and its dependent messages.</summary>
+    /// <summary>Soft-deletes an owned conversation while preserving its messages and trip.</summary>
     Task<bool> DeleteForUserAsync(
         int conversationId,
         int userId,
@@ -42,5 +42,18 @@ public interface IChatbotConversationService
         int conversationId,
         int userId,
         string content,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Sets helpfulness feedback on an assistant message within an owned conversation.</summary>
+    Task<bool> SetMessageFeedbackAsync(
+        int conversationId,
+        int messageId,
+        int userId,
+        bool isHelpful,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Exports conversation turns as JSONL for model training.</summary>
+    Task<string> ExportTrainingDataJsonlAsync(
+        bool onlyHelpful = true,
         CancellationToken cancellationToken = default);
 }
