@@ -830,7 +830,8 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
                 UserName = adminEmail,
                 Email = adminEmail,
                 FirstName = "Training",
-                LastName = "Admin"
+                LastName = "Admin",
+                EmailConfirmed = true
             };
             var created = await userManager.CreateAsync(admin, "SkyMatePass1");
             Assert.True(created.Succeeded, string.Join(";", created.Errors.Select(error => error.Code)));
