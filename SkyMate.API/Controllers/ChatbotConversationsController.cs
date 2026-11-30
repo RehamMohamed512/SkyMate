@@ -191,6 +191,33 @@ public sealed class ChatbotConversationsController(IChatbotConversationService c
         return deleted ? NoContent() : NotFound();
     }
 
+
+    /// <summary>Sets helpfulness feedback on an assistant message within an owned conversation.</summary>
+    [HttpPost("{id:int}/messages/{messageId:int}/feedback")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> SetFeedback(
+        int id,
+        int messageId,
+        [FromBody] MessageFeedbackRequest request,
+        CancellationToken cancellationToken)
+    {
+        var userId = User.GetAuthenticatedUserId();
+        if (userId is null)
+        {
+            return Unauthorized();
+        }
+
+        var updated = await conversationService.SetMessageFeedbackAsync(
+            id,
+            messageId,
+            userId.Value,
+            request.IsHelpful,
+            cancellationToken);
+        return updated ? NoContent() : NotFound();
+    }
+
     private static ConversationResponse ToResponse(ConversationSummary conversation) => new(
         conversation.Id,
         conversation.TripId,
@@ -202,5 +229,6 @@ public sealed class ChatbotConversationsController(IChatbotConversationService c
         message.Id,
         message.Role,
         message.Content,
-        message.CreatedAt);
+        message.CreatedAt,
+        message.IsHelpful);
 }
