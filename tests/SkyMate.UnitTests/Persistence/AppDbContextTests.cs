@@ -23,7 +23,7 @@ public sealed class AppDbContextTests
                 "AspNetUsers", "AspNetRoles", "AspNetUserRoles", "AspNetUserClaims", "AspNetUserLogins",
                 "AspNetRoleClaims", "AspNetUserTokens", "UserPreferences", "Interests", "Trips",
                 "TripDays", "Activities", "TripInterests", "AiConversations", "AiConversationMessages",
-                "KnowledgeBaseEntries"
+                "KnowledgeBaseEntries", "RefreshTokens"
             };
 
             Assert.All(expected, table => Assert.Contains(table, tables));
@@ -90,6 +90,30 @@ public sealed class AppDbContextTests
             Assert.Equal(DeleteBehavior.Cascade, messageType.GetForeignKeys()
                 .Single(foreignKey => foreignKey.Properties.Any(property => property.Name == nameof(AiConversationMessage.ConversationId)))
                 .DeleteBehavior);
+        }
+    }
+
+    /// <summary>Enforces uniqueness by type, interest, and pace, including a null pace.</summary>
+    [Fact]
+    public async Task UserPreferenceUniquenessIncludesPaceAndNullPace()
+    {
+        var (connection, context) = await SqliteTestContext.CreateAsync();
+        await using (connection)
+        await using (context)
+        {
+            var user = NewUser("preference-unique@example.com");
+            context.Users.Add(user);
+            await context.SaveChangesAsync();
+            context.UserPreferences.AddRange(
+                new UserPreference { UserId = user.Id, Type = "TravelStyle", Interest = "Museums" },
+                new UserPreference { UserId = user.Id, Type = "TravelStyle", Interest = "Museums", Pace = "Relaxed" },
+                new UserPreference { UserId = user.Id, Type = "TravelStyle", Interest = "Museums", Pace = "Balanced" });
+            await context.SaveChangesAsync();
+            Assert.Equal(3, await context.UserPreferences.CountAsync());
+
+            context.UserPreferences.Add(new UserPreference
+                { UserId = user.Id, Type = "TravelStyle", Interest = "Museums" });
+            await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
         }
     }
 

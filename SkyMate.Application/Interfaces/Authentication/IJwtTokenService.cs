@@ -10,5 +10,6 @@ public interface IJwtTokenService
     /// <param name="email">The email claim added to the token.</param>
     /// <param name="roles">The role claims added to the token.</param>
     /// <returns>The signed token and its expiration details.</returns>
-    AccessTokenResult CreateAccessToken(int userId, string email, IReadOnlyCollection<string> roles);
+    AccessTokenResult CreateAccessToken(int userId, string email, IReadOnlyCollection<string> roles,
+        DateTimeOffset? authenticatedAtUtc = null);
 }

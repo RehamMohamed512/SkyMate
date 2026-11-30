@@ -12,6 +12,11 @@ public sealed class ApplicationUserConfiguration : IEntityTypeConfiguration<Appl
     public void Configure(EntityTypeBuilder<ApplicationUser> builder)
     {
         builder.ToTable("AspNetUsers");
+        // Identity inserts can omit CLR-default values, so the database must also
+        // supply false when a new user is created without an explicit confirmation state.
+        builder.Property(user => user.EmailConfirmed)
+            .IsRequired()
+            .HasDefaultValue(false);
         builder.Property(user => user.FirstName).HasMaxLength(100).IsRequired();
         builder.Property(user => user.LastName).HasMaxLength(100).IsRequired();
         builder.Property(user => user.CreatedAt).HasColumnType("datetime2");

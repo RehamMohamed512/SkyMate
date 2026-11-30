@@ -3,8 +3,10 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using SkyMate.API.DTOs.Chatbot;
 using SkyMate.API.DTOs.Auth;
@@ -62,6 +64,119 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
         var readContext = readScope.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.Equal(2, await readContext.AiConversations.CountAsync());
         Assert.Empty(await readContext.AiConversationMessages.ToListAsync());
+    }
+
+    [Fact]
+    public async Task UsersCanCreateAndRetrieveGeneralAndTripConversationsThroughTheCollectionEndpoint()
+    {
+        var userId = await RegisterAsync("conversation-types@example.com");
+        await LoginAsync("conversation-types@example.com");
+
+        var generalOneResponse = await _client.PostAsJsonAsync(
+            "/api/v1/conversations", new { title = "General one" });
+        var generalTwoResponse = await _client.PostAsJsonAsync(
+            "/api/v1/conversations", new { title = "General two" });
+        Assert.Equal(HttpStatusCode.Created, generalOneResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, generalTwoResponse.StatusCode);
+        var generalOne = (await generalOneResponse.Content.ReadFromJsonAsync<ConversationResponse>(JsonOptions))!;
+        var generalTwo = (await generalTwoResponse.Content.ReadFromJsonAsync<ConversationResponse>(JsonOptions))!;
+        Assert.Null(generalOne.TripId);
+        Assert.Null(generalTwo.TripId);
+        Assert.NotEqual(generalOne.Id, generalTwo.Id);
+
+        int tripId;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var trip = AddTrip(userId, DateOnly.FromDateTime(DateTime.UtcNow).AddDays(3));
+            context.Trips.Add(trip);
+            await context.SaveChangesAsync();
+            tripId = trip.Id;
+        }
+
+        var tripOneResponse = await _client.PostAsJsonAsync(
+            "/api/v1/conversations", new { title = "Trip one", tripId });
+        var tripTwoResponse = await _client.PostAsJsonAsync(
+            "/api/v1/conversations", new { title = "Trip two", tripId });
+        Assert.Equal(HttpStatusCode.Created, tripOneResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, tripTwoResponse.StatusCode);
+        var tripOne = (await tripOneResponse.Content.ReadFromJsonAsync<ConversationResponse>(JsonOptions))!;
+        var tripTwo = (await tripTwoResponse.Content.ReadFromJsonAsync<ConversationResponse>(JsonOptions))!;
+        Assert.Equal(tripId, tripOne.TripId);
+        Assert.Equal(tripId, tripTwo.TripId);
+        Assert.NotEqual(tripOne.Id, tripTwo.Id);
+
+        var generalListResponse = await _client.GetAsync("/api/v1/conversations?generalOnly=true");
+        Assert.Equal(HttpStatusCode.OK, generalListResponse.StatusCode);
+        var generalList = (await generalListResponse.Content.ReadFromJsonAsync<ConversationResponse[]>(JsonOptions))!;
+        Assert.Equal(2, generalList.Length);
+        Assert.All(generalList, conversation => Assert.Null(conversation.TripId));
+
+        var tripListResponse = await _client.GetAsync($"/api/v1/conversations?tripId={tripId}");
+        Assert.Equal(HttpStatusCode.OK, tripListResponse.StatusCode);
+        var tripList = (await tripListResponse.Content.ReadFromJsonAsync<ConversationResponse[]>(JsonOptions))!;
+        Assert.Equal(2, tripList.Length);
+        Assert.All(tripList, conversation => Assert.Equal(tripId, conversation.TripId));
+
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await _client.GetAsync($"/api/v1/conversations?tripId={tripId}&generalOnly=true")).StatusCode);
+
+        var allListResponse = await _client.GetAsync("/api/v1/conversations");
+        Assert.Equal(HttpStatusCode.OK, allListResponse.StatusCode);
+        Assert.Equal(4, (await allListResponse.Content.ReadFromJsonAsync<ConversationResponse[]>(JsonOptions))!.Length);
+
+        using var swagger = JsonDocument.Parse(await _client.GetStringAsync("/swagger/v1/swagger.json"));
+        var paths = swagger.RootElement.GetProperty("paths");
+        Assert.False(paths.TryGetProperty("/api/v1/conversations/general", out _));
+        Assert.False(paths.TryGetProperty("/api/v1/conversations/trips/{tripId}", out _));
+        var collectionOperations = paths.GetProperty("/api/v1/conversations");
+        Assert.True(collectionOperations.TryGetProperty("get", out var getOperation));
+        Assert.True(collectionOperations.TryGetProperty("post", out _));
+        Assert.Equal(2, collectionOperations.EnumerateObject().Count());
+
+        var listParameters = getOperation.GetProperty("parameters").EnumerateArray().ToArray();
+        foreach (var parameterName in new[] { "tripId", "generalOnly" })
+        {
+            var parameter = Assert.Single(listParameters,
+                item => item.GetProperty("name").GetString() == parameterName);
+            Assert.False(parameter.TryGetProperty("required", out var isRequired) && isRequired.GetBoolean());
+        }
+
+        var requestSchema = swagger.RootElement
+            .GetProperty("components")
+            .GetProperty("schemas")
+            .GetProperty(nameof(CreateConversationRequest));
+        Assert.False(requestSchema.TryGetProperty("required", out var requiredProperties) &&
+                     requiredProperties.EnumerateArray().Any(property => property.GetString() == "tripId"));
+    }
+
+    [Fact]
+    public async Task GeneralConversationCanExchangeMessagesWithoutTripContext()
+    {
+        await RegisterAsync("general-chat@example.com");
+        await LoginAsync("general-chat@example.com");
+
+        var createResponse = await _client.PostAsJsonAsync(
+            "/api/v1/conversations", new { title = "A general chat" });
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var conversation = (await createResponse.Content.ReadFromJsonAsync<ConversationResponse>(JsonOptions))!;
+        Assert.Null(conversation.TripId);
+
+        foreach (var content in new[] { "Suggest a quiet city break.", "Keep it under two hours by train." })
+        {
+            var messageResponse = await _client.PostAsJsonAsync(
+                $"/api/v1/conversations/{conversation.Id}/messages", new { content });
+            Assert.Equal(HttpStatusCode.Created, messageResponse.StatusCode);
+        }
+
+        using var providerScope = _factory.Services.CreateScope();
+        var provider = providerScope.ServiceProvider.GetRequiredService<TestAssistantLlmClient>();
+        var request = provider.Requests.Last();
+        Assert.Equal(3, request.Messages.Count);
+        Assert.Equal("Suggest a quiet city break.", request.Messages[0].Content);
+        Assert.Equal("Keep it under two hours by train.", request.Messages[2].Content);
+        Assert.Contains("CURRENT TRIP CONTEXT JSON FOR THIS MESSAGE", request.SystemInstruction, StringComparison.Ordinal);
+        Assert.Contains($"{Environment.NewLine}null{Environment.NewLine}", request.SystemInstruction, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -379,6 +494,7 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
             {
                 UserName = email,
                 Email = email,
+                EmailConfirmed = true,
                 FirstName = "Knowledge",
                 LastName = "Admin"
             };
@@ -445,6 +561,10 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
                 new { content = "Unauthorized" })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound,
             (await _client.DeleteAsync($"/api/v1/conversations/{conversation.Id}")).StatusCode);
+        var otherUsersConversationsResponse = await _client.GetAsync("/api/v1/conversations");
+        Assert.Equal(HttpStatusCode.OK, otherUsersConversationsResponse.StatusCode);
+        Assert.Empty((await otherUsersConversationsResponse.Content
+            .ReadFromJsonAsync<ConversationResponse[]>(JsonOptions))!);
 
         using var scope = _factory.Services.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -457,6 +577,7 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
         await RegisterAsync("delete-conversation@example.com");
         await LoginAsync("delete-conversation@example.com");
         var conversation = await CreateConversationAsync("Delete me");
+        var tripId = conversation.TripId!.Value;
         Assert.Equal(HttpStatusCode.Created,
             (await _client.PostAsJsonAsync(
                 $"/api/v1/conversations/{conversation.Id}/messages",
@@ -479,6 +600,7 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
         Assert.True(deletedConversation.IsDeleted);
         Assert.NotNull(deletedConversation.DeletedAt);
         Assert.Equal(2, await context.AiConversationMessages.CountAsync(item => item.ConversationId == conversation.Id));
+        Assert.True(await context.Trips.AnyAsync(item => item.Id == tripId));
     }
 
     [Fact]
@@ -609,8 +731,6 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
         var ownerId = await RegisterAsync("conversation-owner@example.com");
         var otherId = await RegisterAsync("conversation-other@example.com");
         await LoginAsync("conversation-owner@example.com");
-        Assert.Equal(HttpStatusCode.BadRequest,
-            (await _client.PostAsJsonAsync("/api/v1/conversations", new { title = "Missing trip" })).StatusCode);
         int otherTripId;
         using (var scope = _factory.Services.CreateScope())
         {
@@ -625,6 +745,8 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
             "/api/v1/conversations",
             new { title = "Cross-user trip", tripId = otherTripId });
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await _client.GetAsync($"/api/v1/conversations?tripId={otherTripId}")).StatusCode);
 
         using var verifyScope = _factory.Services.CreateScope();
         var verifyContext = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -681,6 +803,7 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
             {
                 UserName = email,
                 Email = email,
+                EmailConfirmed = true,
                 FirstName = "Test",
                 LastName = "Admin"
             };
@@ -787,6 +910,14 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
         });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var id = (await response.Content.ReadFromJsonAsync<RegisterResponse>(JsonOptions))!.Id;
+        var message = _factory.Services.GetRequiredService<CapturingEmailSender>()
+            .Latest(email, "Confirm your SkyMate email");
+        var body = WebUtility.HtmlDecode(message.HtmlBody);
+        var link = Regex.Match(body, "href=\"([^\"]+)\"");
+        Assert.True(link.Success);
+        var token = QueryHelpers.ParseQuery(new Uri(link.Groups[1].Value).Fragment[1..])["token"].ToString();
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await _client.PostAsJsonAsync("/api/v1/auth/confirm-email", new { email, token })).StatusCode);
         _registeredUserIds[email] = id;
         return id;
     }

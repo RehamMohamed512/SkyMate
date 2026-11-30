@@ -16,6 +16,11 @@ public sealed class UserPreferenceConfiguration : IEntityTypeConfiguration<UserP
         builder.Property(preference => preference.Interest).HasMaxLength(100).IsRequired();
         builder.Property(preference => preference.Pace).HasMaxLength(20);
         builder.Property(preference => preference.CreatedAt).HasColumnType("datetime2");
-        builder.HasIndex(preference => new { preference.UserId, preference.Type, preference.Interest }).IsUnique();
+        builder.HasIndex(preference => new { preference.UserId, preference.Type, preference.Interest, preference.Pace })
+            .IsUnique()
+            .HasFilter("[Pace] IS NOT NULL");
+        builder.HasIndex(preference => new { preference.UserId, preference.Type, preference.Interest })
+            .IsUnique()
+            .HasFilter("[Pace] IS NULL");
     }
 }

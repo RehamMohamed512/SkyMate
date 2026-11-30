@@ -2,18 +2,25 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Security.Claims;
+using System.Globalization;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using SkyMate.API.Swagger;
 using SkyMate.API.ExceptionHandling;
+using SkyMate.API.Security;
 using SkyMate.Application.Interfaces.Chatbot;
 using SkyMate.Infrastructure;
 using SkyMate.Infrastructure.AI;
 using SkyMate.Infrastructure.Authentication;
 using SkyMate.Infrastructure.Identity;
+using SkyMate.Infrastructure.Persistence;
 
 namespace SkyMate.API;
 
@@ -47,6 +54,26 @@ public partial class Program
                 exception);
         }
 
+        var rateLimitOptions = builder.Configuration.GetSection(SensitiveRateLimitOptions.SectionName)
+            .Get<SensitiveRateLimitOptions>() ?? new SensitiveRateLimitOptions();
+        if (!rateLimitOptions.IsValid)
+            throw new InvalidOperationException("RateLimiting:Auth permit counts and window minutes must be positive and within supported limits.");
+
+        // Optionally share Identity token keys across deployments or instances using a private writable directory.
+        var dataProtection = builder.Services.AddDataProtection();
+        var dataProtectionApplicationName = builder.Configuration["DataProtection:ApplicationName"];
+        if (!string.IsNullOrWhiteSpace(dataProtectionApplicationName))
+            dataProtection.SetApplicationName(dataProtectionApplicationName);
+        var configuredKeyPath = builder.Configuration["DataProtection:KeysPath"];
+        if (!string.IsNullOrWhiteSpace(configuredKeyPath))
+        {
+            var keyPath = Path.GetFullPath(Path.IsPathRooted(configuredKeyPath)
+                ? configuredKeyPath
+                : Path.Combine(builder.Environment.ContentRootPath, configuredKeyPath));
+            Directory.CreateDirectory(keyPath);
+            dataProtection.PersistKeysToFileSystem(new DirectoryInfo(keyPath));
+        }
+
         builder.Services
             .AddControllers()
             .AddJsonOptions(options =>
@@ -63,8 +90,10 @@ public partial class Program
             options.OnRejected = async (context, cancellationToken) =>
             {
                 context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                var policyName = context.HttpContext.GetEndpoint()?.Metadata
+                    .GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
                 await context.HttpContext.Response.WriteAsJsonAsync(
-                    new { code = "assistant_rate_limited" },
+                    new { code = policyName == "assistant-message" ? "assistant_rate_limited" : "auth_rate_limited" },
                     cancellationToken);
             };
             options.AddPolicy("assistant-message", context =>
@@ -79,6 +108,12 @@ public partial class Program
                         QueueLimit = 0,
                         AutoReplenishment = true
                     }));
+            AddSensitivePolicy(options, "auth-register", rateLimitOptions.RegisterPermits, TimeSpan.FromMinutes(rateLimitOptions.RegisterWindowMinutes));
+            AddSensitivePolicy(options, "auth-login", rateLimitOptions.LoginPermits, TimeSpan.FromMinutes(rateLimitOptions.LoginWindowMinutes));
+            AddSensitivePolicy(options, "auth-google", rateLimitOptions.GooglePermits, TimeSpan.FromMinutes(rateLimitOptions.GoogleWindowMinutes));
+            AddSensitivePolicy(options, "auth-email", rateLimitOptions.EmailPermits, TimeSpan.FromMinutes(rateLimitOptions.EmailWindowMinutes));
+            AddSensitivePolicy(options, "auth-password", rateLimitOptions.PasswordPermits, TimeSpan.FromMinutes(rateLimitOptions.PasswordWindowMinutes));
+            AddSensitivePolicy(options, "auth-refresh", rateLimitOptions.RefreshPermits, TimeSpan.FromMinutes(rateLimitOptions.RefreshWindowMinutes));
         });
         builder.Services.AddCors(options => options.AddPolicy("ConfiguredCors", policy =>
         {
@@ -90,6 +125,14 @@ public partial class Program
         }));
 
         builder.Services.AddInfrastructure(builder.Configuration);
+        builder.Services.AddOptions<EmailSenderOptions>()
+            .Validate(options => !builder.Environment.IsProduction() || options.IsProductionConfigured,
+                "Production email requires authenticated SMTP credentials, TLS, an authorized sender, and an HTTPS non-local Email:PublicBaseUrl.")
+            .ValidateOnStart();
+        builder.Services.AddOptions<GoogleAuthOptions>()
+            .Validate(options => !builder.Environment.IsProduction() || !string.IsNullOrWhiteSpace(options.ClientId),
+                "Production Google authentication requires the Google Web/server ID in Google:ClientId.")
+            .ValidateOnStart();
         builder.Services.AddHttpClient<IAssistantLlmClient, GeminiAssistantLlmClient>(client =>
         {
             client.BaseAddress = new Uri("https://generativelanguage.googleapis.com/");
@@ -119,6 +162,24 @@ public partial class Program
                     NameClaimType = "sub",
                     RoleClaimType = "role"
                 };
+                options.Events = new JwtBearerEvents
+                {
+                    OnTokenValidated = async context =>
+                    {
+                        // JWTs are stateless until expiry. Reject tokens whose account was deleted so
+                        // account deletion also invalidates already-issued access tokens immediately.
+                        var rawUserId = context.Principal?.FindFirst("sub")?.Value;
+                        if (!int.TryParse(rawUserId, NumberStyles.None, CultureInfo.InvariantCulture, out var userId))
+                        {
+                            context.Fail("The account is unavailable.");
+                            return;
+                        }
+
+                        var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+                        if (!await db.Users.AnyAsync(user => user.Id == userId, context.HttpContext.RequestAborted))
+                            context.Fail("The account is unavailable.");
+                    }
+                };
             });
         builder.Services.AddAuthorization();
 
@@ -126,6 +187,8 @@ public partial class Program
         builder.Services.AddSwaggerGen(options =>
         {
             options.SwaggerDoc("v1", new OpenApiInfo { Title = "SkyMate API", Version = "v1" });
+            var xmlDocumentation = Path.ChangeExtension(typeof(Program).Assembly.Location, ".xml");
+            if (File.Exists(xmlDocumentation)) options.IncludeXmlComments(xmlDocumentation, includeControllerXmlComments: true);
             options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
             {
                 Name = "Authorization",
@@ -144,9 +207,10 @@ public partial class Program
         app.UseHttpsRedirection();
         app.UseCors("ConfiguredCors");
         // Authentication must run before authorization so policies can inspect the user.
+        app.UseRouting();
         app.UseAuthentication();
-        app.UseAuthorization();
         app.UseRateLimiter();
+        app.UseAuthorization();
 
         if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
         {
@@ -157,6 +221,7 @@ public partial class Program
         }
 
         app.MapControllers();
+        app.MapEmailActionPages(app.Services.GetRequiredService<IOptions<EmailSenderOptions>>().Value);
         // Seed required roles before accepting requests and starting hosted services.
         await IdentityRoleSeeder.SeedAsync(app.Services);
 
@@ -173,4 +238,15 @@ public partial class Program
 
         await app.RunAsync();
     }
+
+    private static void AddSensitivePolicy(RateLimiterOptions options, string name, int permits, TimeSpan window) =>
+        options.AddPolicy(name, context => RateLimitPartition.GetFixedWindowLimiter(
+            context.User.FindFirstValue("sub") ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = permits,
+                Window = window,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
 }

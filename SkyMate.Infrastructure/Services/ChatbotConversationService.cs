@@ -29,34 +29,64 @@ public sealed class ChatbotConversationService(
     private readonly int _maxHistoryMessages = options.Value.MaxHistoryMessages;
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<ConversationSummary>> ListForUserAsync(
+    public async Task<IReadOnlyList<ConversationSummary>?> ListForUserAsync(
         int userId,
-        CancellationToken cancellationToken = default) => await dbContext.AiConversations
-        .AsNoTracking()
-        .Where(conversation => conversation.UserId == userId && !conversation.IsDeleted)
-        .OrderByDescending(conversation => conversation.UpdatedAt)
-        .ThenByDescending(conversation => conversation.Id)
-        .Select(conversation => new ConversationSummary(
-            conversation.Id,
-            conversation.TripId,
-            conversation.Title,
-            conversation.CreatedAt,
-            conversation.UpdatedAt))
-        .ToListAsync(cancellationToken);
+        int? tripId = null,
+        bool generalOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (tripId.HasValue)
+        {
+            var ownsTrip = await dbContext.Trips
+                .AsNoTracking()
+                .AnyAsync(trip => trip.Id == tripId.Value && trip.UserId == userId, cancellationToken);
+            if (!ownsTrip)
+            {
+                return null;
+            }
+        }
+
+        var query = dbContext.AiConversations
+            .AsNoTracking()
+            .Where(conversation => conversation.UserId == userId && !conversation.IsDeleted);
+
+        if (tripId.HasValue)
+        {
+            query = query.Where(conversation => conversation.TripId == tripId.Value);
+        }
+        else if (generalOnly)
+        {
+            query = query.Where(conversation => conversation.TripId == null);
+        }
+
+        return await query
+            .OrderByDescending(conversation => conversation.UpdatedAt)
+            .ThenByDescending(conversation => conversation.Id)
+            .Select(conversation => new ConversationSummary(
+                conversation.Id,
+                conversation.TripId,
+                conversation.Title,
+                conversation.CreatedAt,
+                conversation.UpdatedAt))
+            .ToListAsync(cancellationToken);
+    }
 
     /// <inheritdoc />
     public async Task<ConversationSummary?> CreateForUserAsync(
         int userId,
-        int tripId,
+        int? tripId,
         string? title,
         CancellationToken cancellationToken = default)
     {
-        var ownsTrip = await dbContext.Trips
-            .AsNoTracking()
-            .AnyAsync(trip => trip.Id == tripId && trip.UserId == userId, cancellationToken);
-        if (!ownsTrip)
+        if (tripId.HasValue)
         {
-            return null;
+            var ownsTrip = await dbContext.Trips
+                .AsNoTracking()
+                .AnyAsync(trip => trip.Id == tripId.Value && trip.UserId == userId, cancellationToken);
+            if (!ownsTrip)
+            {
+                return null;
+            }
         }
 
         var now = UtcNow();

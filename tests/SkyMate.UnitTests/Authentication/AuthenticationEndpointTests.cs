@@ -3,6 +3,8 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using SkyMate.API.DTOs.Auth;
@@ -31,6 +33,7 @@ public sealed class AuthenticationEndpointTests : IDisposable
         Assert.NotNull(registered);
         Assert.Equal("register@example.com", registered.Email);
         Assert.Equal(new[] { "User" }, registered.Roles);
+        Assert.True(registered.ConfirmationEmailSent);
 
         using var scope = _factory.Services.CreateScope();
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
@@ -39,6 +42,7 @@ public sealed class AuthenticationEndpointTests : IDisposable
         Assert.NotEqual("SkyMatePass1", user.PasswordHash);
         Assert.True(await userManager.CheckPasswordAsync(user, "SkyMatePass1"));
         Assert.True(user.LockoutEnabled);
+        Assert.False(user.EmailConfirmed);
     }
 
     /// <summary>Checks that role seeding can run repeatedly without creating duplicates.</summary>
@@ -219,6 +223,9 @@ public sealed class AuthenticationEndpointTests : IDisposable
         Assert.True(paths.TryGetProperty("/api/v1/auth/register", out _));
         Assert.True(paths.TryGetProperty("/api/v1/auth/login", out _));
         Assert.True(paths.TryGetProperty("/api/v1/auth/me", out _));
+        Assert.True(paths.TryGetProperty("/api/v1/auth/refresh", out var refreshPath));
+        Assert.True(paths.TryGetProperty("/api/v1/users/me/preferences", out _));
+        Assert.True(refreshPath.GetProperty("post").GetProperty("summary").GetString() is not null);
         Assert.Contains("security", paths.GetProperty("/api/v1/auth/me").GetProperty("get").EnumerateObject()
             .Select(property => property.Name));
         Assert.False(paths.GetProperty("/api/v1/auth/login").GetProperty("post").TryGetProperty("security", out _));
@@ -228,6 +235,23 @@ public sealed class AuthenticationEndpointTests : IDisposable
     {
         var response = await _client.PostAsJsonAsync("/api/v1/auth/register", RegisterBody(email));
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        await ConfirmEmailAsync(email);
+    }
+
+    private async Task ConfirmEmailAsync(string email)
+    {
+        var emails = _factory.Services.GetRequiredService<CapturingEmailSender>();
+        var captured = emails.Latest(email, "Confirm your SkyMate email");
+        var body = WebUtility.HtmlDecode(captured.HtmlBody);
+        var match = Regex.Match(body, "href=\"([^\"]+)\"");
+        Assert.True(match.Success, "The confirmation email must contain its callback link.");
+        var fragment = QueryHelpers.ParseQuery(new Uri(match.Groups[1].Value).Fragment[1..]);
+        var response = await _client.PostAsJsonAsync("/api/v1/auth/confirm-email", new
+        {
+            email,
+            token = fragment["token"].ToString()
+        });
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
     }
 
     private async Task<LoginResponse> LoginAsync(string email)
@@ -249,6 +273,7 @@ public sealed class AuthenticationEndpointTests : IDisposable
         {
             UserName = email,
             Email = email,
+            EmailConfirmed = true,
             FirstName = "System",
             LastName = "Administrator",
             LockoutEnabled = true

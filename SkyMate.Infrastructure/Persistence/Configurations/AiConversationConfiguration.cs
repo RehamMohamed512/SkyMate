@@ -20,9 +20,8 @@ public sealed class AiConversationConfiguration : IEntityTypeConfiguration<AiCon
         builder.HasIndex(conversation => new { conversation.UserId, conversation.UpdatedAt });
         builder.HasIndex(conversation => new { conversation.UserId, conversation.IsDeleted, conversation.UpdatedAt });
         builder.HasIndex(conversation => new { conversation.TripId, conversation.UserId, conversation.CreatedAt });
-        // Keep existing conversations whose former TripId was removed. New conversations are
-        // created with a trip, and the composite FK prevents cross-user trip associations.
-        // Restrict physical trip deletion so it cannot erase retained conversations.
+        // A null TripId represents a general conversation. The composite FK prevents
+        // cross-user trip associations, and restricts trip deletion while conversations remain.
         builder.HasOne(conversation => conversation.Trip)
             .WithMany(trip => trip.Conversations)
             .HasForeignKey(conversation => new { conversation.TripId, conversation.UserId })
