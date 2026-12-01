@@ -1,3 +1,6 @@
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SkyMate.Application.AI;
@@ -17,6 +20,12 @@ public sealed class ChatbotConversationService(
     IOptions<AssistantAiOptions> options,
     TimeProvider timeProvider) : IChatbotConversationService
 {
+    private static readonly JsonSerializerOptions JsonlOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
     private readonly int _maxHistoryMessages = options.Value.MaxHistoryMessages;
 
     /// <inheritdoc />
@@ -39,7 +48,7 @@ public sealed class ChatbotConversationService(
 
         var query = dbContext.AiConversations
             .AsNoTracking()
-            .Where(conversation => conversation.UserId == userId);
+            .Where(conversation => conversation.UserId == userId && !conversation.IsDeleted);
 
         if (tripId.HasValue)
         {
@@ -101,7 +110,7 @@ public sealed class ChatbotConversationService(
         int userId,
         CancellationToken cancellationToken = default) => await dbContext.AiConversations
         .AsNoTracking()
-        .Where(conversation => conversation.Id == conversationId && conversation.UserId == userId)
+        .Where(conversation => conversation.Id == conversationId && conversation.UserId == userId && !conversation.IsDeleted)
         .Select(conversation => new ConversationSummary(
             conversation.Id,
             conversation.TripId,
@@ -114,9 +123,17 @@ public sealed class ChatbotConversationService(
     public async Task<bool> DeleteForUserAsync(
         int conversationId,
         int userId,
-        CancellationToken cancellationToken = default) => await dbContext.AiConversations
-        .Where(conversation => conversation.Id == conversationId && conversation.UserId == userId)
-        .ExecuteDeleteAsync(cancellationToken) > 0;
+        CancellationToken cancellationToken = default)
+    {
+        var deletedAt = UtcNow();
+        return await dbContext.AiConversations
+            .Where(conversation => conversation.Id == conversationId && conversation.UserId == userId && !conversation.IsDeleted)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(conversation => conversation.IsDeleted, true)
+                    .SetProperty(conversation => conversation.DeletedAt, deletedAt),
+                cancellationToken) > 0;
+    }
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<ConversationMessageSummary>?> ListMessagesForUserAsync(
@@ -126,7 +143,7 @@ public sealed class ChatbotConversationService(
     {
         var ownsConversation = await dbContext.AiConversations
             .AsNoTracking()
-            .AnyAsync(conversation => conversation.Id == conversationId && conversation.UserId == userId,
+            .AnyAsync(conversation => conversation.Id == conversationId && conversation.UserId == userId && !conversation.IsDeleted,
                 cancellationToken);
         if (!ownsConversation)
         {
@@ -142,7 +159,8 @@ public sealed class ChatbotConversationService(
                 message.Id,
                 message.Role,
                 message.Content,
-                message.CreatedAt))
+                message.CreatedAt,
+                message.IsHelpful))
             .ToListAsync(cancellationToken);
     }
 
@@ -154,7 +172,7 @@ public sealed class ChatbotConversationService(
         CancellationToken cancellationToken = default)
     {
         var conversation = await dbContext.AiConversations
-            .SingleOrDefaultAsync(item => item.Id == conversationId && item.UserId == userId,
+            .SingleOrDefaultAsync(item => item.Id == conversationId && item.UserId == userId && !item.IsDeleted,
                 cancellationToken);
         if (conversation is null)
         {
@@ -204,7 +222,7 @@ public sealed class ChatbotConversationService(
         // The conversation may have been removed while the provider request was in flight.
         var stillOwned = await dbContext.AiConversations
             .AsNoTracking()
-            .AnyAsync(item => item.Id == conversationId && item.UserId == userId, cancellationToken);
+            .AnyAsync(item => item.Id == conversationId && item.UserId == userId && !item.IsDeleted, cancellationToken);
         if (!stillOwned)
         {
             return null;
@@ -237,6 +255,83 @@ public sealed class ChatbotConversationService(
             ToSummary(assistantMessage));
     }
 
+    /// <inheritdoc />
+    public async Task<bool> SetMessageFeedbackAsync(
+        int conversationId,
+        int messageId,
+        int userId,
+        bool isHelpful,
+        CancellationToken cancellationToken = default)
+    {
+        var message = await dbContext.AiConversationMessages
+            .SingleOrDefaultAsync(
+                item => item.Id == messageId
+                    && item.ConversationId == conversationId
+                    && item.Role == ConversationRole.Assistant
+                    && item.Conversation.UserId == userId
+                    && !item.Conversation.IsDeleted,
+                cancellationToken);
+        if (message is null)
+        {
+            return false;
+        }
+
+        message.IsHelpful = isHelpful;
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public async Task<string> ExportTrainingDataJsonlAsync(
+        bool onlyHelpful = true,
+        CancellationToken cancellationToken = default)
+    {
+        // Includes soft-deleted conversations so retained data remains available for training.
+        var messages = await dbContext.AiConversationMessages
+            .AsNoTracking()
+            .OrderBy(message => message.ConversationId)
+            .ThenBy(message => message.CreatedAt)
+            .ThenBy(message => message.Id)
+            .Select(message => new
+            {
+                message.ConversationId,
+                message.Role,
+                message.Content,
+                message.IsHelpful
+            })
+            .ToListAsync(cancellationToken);
+
+        var sb = new StringBuilder();
+        foreach (var group in messages.GroupBy(message => message.ConversationId))
+        {
+            var ordered = group.ToList();
+            for (var i = 0; i < ordered.Count - 1; i++)
+            {
+                if (ordered[i].Role != ConversationRole.User || ordered[i + 1].Role != ConversationRole.Assistant)
+                {
+                    continue;
+                }
+
+                if (onlyHelpful && ordered[i + 1].IsHelpful != true)
+                {
+                    continue;
+                }
+
+                var record = new
+                {
+                    messages = new[]
+                    {
+                        new { role = "user", content = ordered[i].Content },
+                        new { role = "assistant", content = ordered[i + 1].Content }
+                    }
+                };
+                sb.AppendLine(JsonSerializer.Serialize(record, JsonlOptions));
+            }
+        }
+
+        return sb.ToString();
+    }
+
     private DateTime UtcNow() => timeProvider.GetUtcNow().UtcDateTime;
 
     private static ConversationSummary ToSummary(AiConversation conversation) => new(
@@ -250,5 +345,6 @@ public sealed class ChatbotConversationService(
         message.Id,
         message.Role,
         message.Content,
-        message.CreatedAt);
+        message.CreatedAt,
+        message.IsHelpful);
 }

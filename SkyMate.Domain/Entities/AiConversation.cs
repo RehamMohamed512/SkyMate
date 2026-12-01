@@ -9,6 +9,8 @@ public sealed class AiConversation
     /// <summary>The associated trip, or null for a general conversation.</summary>
     public int? TripId { get; set; }
     public string? Title { get; set; }
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
 

@@ -235,6 +235,14 @@ namespace SkyMate.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsDeleted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("Title")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
@@ -253,6 +261,8 @@ namespace SkyMate.Infrastructure.Persistence.Migrations
                     b.HasIndex("UserId", "UpdatedAt");
 
                     b.HasIndex("TripId", "UserId", "CreatedAt");
+
+                    b.HasIndex("UserId", "IsDeleted", "UpdatedAt");
 
                     b.ToTable("AiConversations", (string)null);
                 });
@@ -274,6 +284,9 @@ namespace SkyMate.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
+
+                    b.Property<bool?>("IsHelpful")
+                        .HasColumnType("bit");
 
                     b.Property<string>("ProviderContextJson")
                         .HasColumnType("nvarchar(max)");

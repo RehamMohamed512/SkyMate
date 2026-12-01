@@ -596,8 +596,10 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
 
         using var scope = _factory.Services.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        Assert.False(await context.AiConversations.AnyAsync(item => item.Id == conversation.Id));
-        Assert.False(await context.AiConversationMessages.AnyAsync(item => item.ConversationId == conversation.Id));
+        var deletedConversation = await context.AiConversations.SingleAsync(item => item.Id == conversation.Id);
+        Assert.True(deletedConversation.IsDeleted);
+        Assert.NotNull(deletedConversation.DeletedAt);
+        Assert.Equal(2, await context.AiConversationMessages.CountAsync(item => item.ConversationId == conversation.Id));
         Assert.True(await context.Trips.AnyAsync(item => item.Id == tripId));
     }
 
@@ -638,8 +640,10 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
             (await _client.DeleteAsync($"/api/v1/conversations/{conversationId}")).StatusCode);
         using var verifyScope = _factory.Services.CreateScope();
         var verifyContext = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
-        Assert.False(await verifyContext.AiConversations.AnyAsync(item => item.Id == conversationId));
-        Assert.False(await verifyContext.AiConversationMessages.AnyAsync(item => item.ConversationId == conversationId));
+        var deletedConversation = await verifyContext.AiConversations.SingleAsync(item => item.Id == conversationId);
+        Assert.True(deletedConversation.IsDeleted);
+        Assert.NotNull(deletedConversation.DeletedAt);
+        Assert.True(await verifyContext.AiConversationMessages.AnyAsync(item => item.ConversationId == conversationId));
     }
 
     [Fact]
@@ -812,6 +816,87 @@ public sealed class ChatbotLifecycleAndAuthorizationTests : IDisposable
         await LoginAsync(email);
 
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/conversations")).StatusCode);
+    }
+
+    [Fact]
+    public async Task UserCanRateAssistantReplyAndAdminCanExportTrainingDataAsJsonl()
+    {
+        const string adminEmail = "training-admin@example.com";
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            var admin = new ApplicationUser
+            {
+                UserName = adminEmail,
+                Email = adminEmail,
+                FirstName = "Training",
+                LastName = "Admin",
+                EmailConfirmed = true
+            };
+            var created = await userManager.CreateAsync(admin, "SkyMatePass1");
+            Assert.True(created.Succeeded, string.Join(";", created.Errors.Select(error => error.Code)));
+            var assigned = await userManager.AddToRoleAsync(admin, "Admin");
+            Assert.True(assigned.Succeeded, string.Join(";", assigned.Errors.Select(error => error.Code)));
+        }
+
+        await RegisterAsync("feedback-user@example.com");
+        await LoginAsync("feedback-user@example.com");
+        var conversation = await CreateConversationAsync("Feedback and export");
+
+        var firstTurn = await (await _client.PostAsJsonAsync(
+            $"/api/v1/conversations/{conversation.Id}/messages",
+            new { content = "Helpful question" }))
+            .Content.ReadFromJsonAsync<ConversationTurnResponse>(JsonOptions);
+        var secondTurn = await (await _client.PostAsJsonAsync(
+            $"/api/v1/conversations/{conversation.Id}/messages",
+            new { content = "Unhelpful question" }))
+            .Content.ReadFromJsonAsync<ConversationTurnResponse>(JsonOptions);
+        Assert.NotNull(firstTurn);
+        Assert.NotNull(secondTurn);
+
+        // User messages cannot be rated.
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await _client.PostAsJsonAsync(
+                $"/api/v1/conversations/{conversation.Id}/messages/{firstTurn.UserMessage.Id}/feedback",
+                new { isHelpful = true })).StatusCode);
+
+        // Rate assistant replies 👍 and 👎.
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await _client.PostAsJsonAsync(
+                $"/api/v1/conversations/{conversation.Id}/messages/{firstTurn.AssistantMessage.Id}/feedback",
+                new { isHelpful = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await _client.PostAsJsonAsync(
+                $"/api/v1/conversations/{conversation.Id}/messages/{secondTurn.AssistantMessage.Id}/feedback",
+                new { isHelpful = false })).StatusCode);
+
+        var messages = await (await _client.GetAsync($"/api/v1/conversations/{conversation.Id}/messages"))
+            .Content.ReadFromJsonAsync<ConversationMessageResponse[]>(JsonOptions);
+        Assert.NotNull(messages);
+        Assert.True(messages.Single(m => m.Id == firstTurn.AssistantMessage.Id).IsHelpful);
+        Assert.False(messages.Single(m => m.Id == secondTurn.AssistantMessage.Id).IsHelpful);
+
+        // Soft-delete the conversation; data must still be exportable by Admin.
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await _client.DeleteAsync($"/api/v1/conversations/{conversation.Id}")).StatusCode);
+
+        // Regular users cannot export training data.
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await _client.GetAsync("/api/v1/admin/assistant/training-data/export")).StatusCode);
+
+        await LoginAsync(adminEmail);
+        var helpfulOnlyResponse = await _client.GetAsync("/api/v1/admin/assistant/training-data/export?onlyHelpful=true");
+        Assert.Equal(HttpStatusCode.OK, helpfulOnlyResponse.StatusCode);
+        Assert.Equal("application/x-ndjson", helpfulOnlyResponse.Content.Headers.ContentType?.MediaType);
+        var helpfulJsonl = await helpfulOnlyResponse.Content.ReadAsStringAsync();
+        Assert.Contains("Helpful question", helpfulJsonl, StringComparison.Ordinal);
+        Assert.DoesNotContain("Unhelpful question", helpfulJsonl, StringComparison.Ordinal);
+
+        var allResponse = await _client.GetAsync("/api/v1/admin/assistant/training-data/export?onlyHelpful=false");
+        Assert.Equal(HttpStatusCode.OK, allResponse.StatusCode);
+        var allJsonl = await allResponse.Content.ReadAsStringAsync();
+        Assert.Contains("Helpful question", allJsonl, StringComparison.Ordinal);
+        Assert.Contains("Unhelpful question", allJsonl, StringComparison.Ordinal);
     }
 
     private async Task<int> RegisterAsync(string email)
