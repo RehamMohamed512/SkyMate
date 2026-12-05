@@ -541,7 +541,23 @@ public sealed class AccountSecurityAndUsersTests : IDisposable
         var body = WebUtility.HtmlDecode(message.HtmlBody);
         var link = Regex.Match(body, "href=\"([^\"]+)\"");
         Assert.True(link.Success);
-        var query = QueryHelpers.ParseQuery(new Uri(link.Groups[1].Value).Query);
+        var changeUri = new Uri(link.Groups[1].Value);
+        Assert.Equal("/confirm-email-change", changeUri.AbsolutePath);
+        var query = QueryHelpers.ParseQuery(changeUri.Query);
+        Assert.Equal(newEmail, query["newEmail"].ToString());
+        Assert.Equal(1, query["userId"].Count);
+        Assert.Equal(1, query["token"].Count);
+
+        var changePageResponse = await _client.GetAsync(changeUri.PathAndQuery);
+        Assert.Equal(HttpStatusCode.OK, changePageResponse.StatusCode);
+        var changePage = await changePageResponse.Content.ReadAsStringAsync();
+        Assert.Contains("/api/v1/auth/confirm-email-change", changePage, StringComparison.Ordinal);
+        Assert.Contains("method: \"POST\"", changePage, StringComparison.Ordinal);
+        Assert.Contains("body: JSON.stringify({ userId, newEmail, token })", changePage, StringComparison.Ordinal);
+        Assert.Contains("URLSearchParams(rawQuery", changePage, StringComparison.Ordinal);
+        Assert.DoesNotContain(query["token"].ToString(), changePage, StringComparison.Ordinal);
+        Assert.DoesNotContain(newEmail, changePage, StringComparison.Ordinal);
+
         var confirmation = await _client.PostAsJsonAsync("/api/v1/auth/confirm-email-change", new
         {
             userId = int.Parse(query["userId"].ToString()),
@@ -816,6 +832,13 @@ public sealed class AccountSecurityAndUsersTests : IDisposable
         Assert.Contains("emails.length === 1 && tokens.length === 1", resetHtml, StringComparison.Ordinal);
         Assert.Contains("URLSearchParams(rawFragment", resetHtml, StringComparison.Ordinal);
         Assert.DoesNotContain(tokenMarker, resetHtml, StringComparison.Ordinal);
+
+        var change = await _client.GetAsync("/confirm-email-change");
+        var changeHtml = await change.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, change.StatusCode);
+        Assert.Contains("incomplete or malformed", changeHtml, StringComparison.Ordinal);
+        Assert.Contains("userIds.length === 1", changeHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain(tokenMarker, changeHtml, StringComparison.Ordinal);
     }
 
     private async Task<LoginResponse> LoginAsync(string email, string password = "SkyMatePass1")
