@@ -17,6 +17,11 @@ internal static class EmailActionPages
             .AllowAnonymous()
             .ExcludeFromDescription();
 
+        endpoints.MapGet(options.ChangeEmailPath, (HttpContext context) =>
+                Render(context, ChangeEmailConfirmationPage))
+            .AllowAnonymous()
+            .ExcludeFromDescription();
+
         endpoints.MapGet(options.ResetPasswordPath, (HttpContext context) =>
                 Render(context, PasswordResetPage))
             .AllowAnonymous()
@@ -122,6 +127,105 @@ internal static class EmailActionPages
                     button.disabled = false;
                   } else {
                     message.textContent = "We could not confirm your email right now. Please try again later.";
+                    button.disabled = false;
+                  }
+                } catch {
+                  message.textContent = "We could not reach SkyMate right now. Check your connection and try again.";
+                  button.disabled = false;
+                }
+              });
+            })();
+          </script>
+        </body>
+        </html>
+        """;
+
+    private const string ChangeEmailConfirmationPage = """
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <meta name="referrer" content="no-referrer">
+          <title>Confirm your SkyMate email change</title>
+          <style>
+            :root { color-scheme: light; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #172b3a; background: #f2f6f8; }
+            * { box-sizing: border-box; }
+            body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 24px 16px; }
+            main { width: min(100%, 440px); padding: 32px 24px; border: 1px solid #dce6eb; border-radius: 18px; background: #fff; box-shadow: 0 16px 44px #18364a12; }
+            .brand { margin: 0 0 28px; color: #126b83; font-size: 1.15rem; font-weight: 750; letter-spacing: .02em; }
+            h1 { margin: 0 0 12px; font-size: clamp(1.55rem, 6vw, 1.9rem); line-height: 1.2; }
+            p { line-height: 1.6; color: #4d5e69; }
+            #message { min-height: 3.2em; }
+            button { width: 100%; min-height: 48px; margin-top: 12px; border: 0; border-radius: 10px; background: #126b83; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+            button:focus-visible { outline: 3px solid #57b9cf; outline-offset: 3px; }
+            button:disabled { cursor: wait; opacity: .7; }
+            .help { margin-top: 24px; font-size: .9rem; }
+            [hidden] { display: none !important; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <p class="brand">SkyMate</p>
+            <h1>Confirm your new email</h1>
+            <p id="message" role="status" aria-live="polite">Preparing your secure confirmation link…</p>
+            <button id="confirm" type="button" hidden>Confirm email</button>
+            <p class="help">For your security, this link can only be used once.</p>
+            <noscript><p>This page needs JavaScript enabled to confirm your email securely.</p></noscript>
+          </main>
+          <script nonce="__SCRIPT_NONCE__">
+            (() => {
+              const message = document.getElementById("message");
+              const button = document.getElementById("confirm");
+              const rawQuery = window.location.search;
+              window.history.replaceState(null, "", window.location.pathname);
+              const params = new URLSearchParams(rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery);
+              const userIds = params.getAll("userId");
+              const emails = params.getAll("newEmail");
+              const tokens = params.getAll("token");
+              const userId = userIds.length === 1 ? Number(userIds[0]) : NaN;
+              const newEmail = emails.length === 1 ? emails[0].trim() : "";
+              let token = tokens.length === 1 ? tokens[0] : "";
+              const valid = userIds.length === 1 && Number.isSafeInteger(userId) && userId > 0 &&
+                emails.length === 1 && tokens.length === 1 &&
+                newEmail.length > 0 && newEmail.length <= 256 && !/[\u0000-\u001f\u007f]/.test(newEmail) &&
+                token.length > 0 && token.length <= 4096;
+
+              if (!valid) {
+                message.textContent = "This confirmation link is incomplete or malformed. Request a new confirmation email.";
+                return;
+              }
+
+              message.textContent = "Confirm this new email address to finish changing your SkyMate sign-in email.";
+              button.hidden = false;
+              button.addEventListener("click", async () => {
+                button.disabled = true;
+                message.textContent = "Confirming your new email…";
+                try {
+                  const response = await fetch("/api/v1/auth/confirm-email-change", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ userId, newEmail, token }),
+                    cache: "no-store",
+                    credentials: "same-origin",
+                    referrerPolicy: "no-referrer"
+                  });
+                  if (response.status === 204) {
+                    token = "";
+                    message.textContent = "Your email has been changed. You can now sign in with your new address.";
+                    button.hidden = true;
+                  } else if (response.status === 400) {
+                    token = "";
+                    message.textContent = "This confirmation link is invalid, expired, or already used. Request a new confirmation email.";
+                    button.hidden = true;
+                  } else if (response.status === 409) {
+                    message.textContent = "That email address is already in use. Request a new confirmation email with a different address.";
+                    button.disabled = false;
+                  } else if (response.status === 429) {
+                    message.textContent = "Too many attempts. Please wait a while, then try this link again.";
+                    button.disabled = false;
+                  } else {
+                    message.textContent = "We could not change your email right now. Please try again later.";
                     button.disabled = false;
                   }
                 } catch {
